@@ -1,18 +1,18 @@
 import { memoryProvider } from './memory.js'
 
-/** @typedef {import('./index.js').Declaration} Declaration */
-/** @typedef {import('./index.js').Caller} Caller */
-/** @typedef {import('./index.js').Scope} Scope */
-/** @typedef {import('./index.js').Key} Key */
-/** @typedef {import('./index.js').Selector} Selector */
-/** @typedef {import('./index.js').Resource} Resource */
-/** @typedef {import('./index.js').Policy} Policy */
-/** @typedef {import('./index.js').Failure} Failure */
-/** @typedef {import('./index.js').Action} Action */
-/** @typedef {import('./index.js').SourceEvidence} Evidence */
-/** @typedef {import('./index.js').ProviderSelector} ProviderSelector */
-/** @typedef {import('./index.js').Json} Json */
-/** @typedef {import('./index.js').AuditEvent} AuditEvent */
+/** @typedef {import('./types.js').Declaration} Declaration */
+/** @typedef {import('./types.js').Caller} Caller */
+/** @typedef {import('./types.js').Scope} Scope */
+/** @typedef {import('./types.js').Key} Key */
+/** @typedef {import('./types.js').Selector} Selector */
+/** @typedef {import('./types.js').Resource} Resource */
+/** @typedef {import('./types.js').Policy} Policy */
+/** @typedef {import('./types.js').Failure} Failure */
+/** @typedef {import('./types.js').Action} Action */
+/** @typedef {import('./types.js').SourceEvidence} Evidence */
+/** @typedef {import('./types.js').ProviderSelector} ProviderSelector */
+/** @typedef {import('./types.js').Json} Json */
+/** @typedef {import('./types.js').AuditEvent} AuditEvent */
 /** @typedef {{caller:Caller,declaration:Declaration,scope:Scope,resource:Resource,policy:Policy,key:string,inputs:Readonly<Record<string,string>>}} Context */
 /** @typedef {{context:Context,generation:string,key:Key,deadline:number}} TicketState */
 
@@ -29,16 +29,17 @@ function evidenceValid(value) {
   const e = /** @type {Evidence} */ (value)
   return id(e.version) && integer(e.validatedAt, 0, Number.MAX_SAFE_INTEGER - MAX_TTL)
 }
-/** @param {unknown} value @param {number} [depth] @returns {value is Json} */
-function jsonValue(value, depth = 0) {
-  if (depth > 32) return false
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+/** @param {unknown} value @param {number} [depth] @param {{remaining:number}} [budget] @returns {value is Json} */
+function jsonValue(value, depth = 0, budget = {remaining:65536}) {
+  if (depth > 32 || --budget.remaining < 0) return false
+  if (typeof value === 'string') { budget.remaining -= value.length; return budget.remaining >= 0 }
+  if (value === null || typeof value === 'boolean') return true
   if (typeof value === 'number') return Number.isFinite(value)
   if (typeof value !== 'object') return false
-  if (Array.isArray(value)) return value.length <= 4096 && value.every(v => jsonValue(v, depth + 1))
+  if (Array.isArray(value)) return value.length <= 4096 && value.every(v => jsonValue(v, depth + 1, budget))
   if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return false
   const fields = Object.entries(value)
-  return fields.length <= 4096 && fields.every(([k,v]) => k.length <= 256 && jsonValue(v, depth + 1))
+  return fields.length <= 4096 && fields.every(([k,v]) => { budget.remaining -= k.length; return k.length <= 256 && budget.remaining >= 0 && jsonValue(v, depth + 1, budget) })
 }
 /** @param {string} value */
 async function digest(value) {
@@ -53,8 +54,8 @@ function validPolicy(p) {
 
 /**
  * @template Event
- * @param {import('./index.js').Options<Event>} options
- * @returns {import('./index.js').Caching<Event>}
+ * @param {import('./types.js').Options<Event>} options
+ * @returns {import('./types.js').Caching<Event>}
  */
 export function composeCaching(options) {
   if (!id(options.region) || !Array.isArray(options.declarations) || options.declarations.length > 128
@@ -72,20 +73,68 @@ export function composeCaching(options) {
       || !Array.isArray(d.keyFields) || d.keyFields.length < 1 || d.keyFields.length > 32 || !d.keyFields.every(id)
       || new Set(d.keyFields).size !== d.keyFields.length || declarations.has(d.namespace)
       || !integer(d.maxTtlMs, 1, MAX_TTL) || !integer(d.maxStaleMs ?? 0, 0, MAX_TTL)
-      || ((d.maxStaleMs ?? 0) > 0 && d.classification !== 'public')) throw new TypeError('invalid cache declaration')
+      || ((d.maxStaleMs ?? 0) > 0 && d.classification !== 'public') || d.maxTtlMs + (d.maxStaleMs ?? 0) > MAX_TTL) throw new TypeError('invalid cache declaration')
     declarations.set(d.namespace, Object.freeze({ ...d, keyFields: Object.freeze([...d.keyFields]) }))
   }
-  const now = options.now ?? Date.now
-  const provider = options.provider ?? memoryProvider(options.region, capacity, now)
-  if (provider.region !== options.region) throw new TypeError('cache region mismatch')
+  const wall = options.now ?? Date.now
+  let anchor = 0, anchorMono = performance.now()
+  function now() {
+    const raw = wall()
+    if (!integer(raw,0,Number.MAX_SAFE_INTEGER)) return NaN
+    const mono = performance.now()
+    const floor = anchor + Math.floor(mono-anchorMono)
+    if (raw > floor) { anchor = raw; anchorMono = mono; return raw }
+    return floor
+  }
+  // Only per-instance aggregates, with bounded cardinality and an idle lifetime.
+  /** @type {Map<string,{namespace:string,scope:Scope,until:number,counts:Record<keyof import('./types.js').Counts,number>}>} */
+  const stats = new Map()
+  const emptyCounts = () => ({hit:0,miss:0,stale:0,invalidated:0,stored:0,superseded:0,rejected:0,unavailable:0,evicted:0})
+  /** @param {string} namespace @param {Scope} scope */
+  const statKey = (namespace,scope) => JSON.stringify([namespace,scope.tenantId,scope.groupId,scope.subjectId])
+  function sweepStats() {
+    const mono = performance.now()
+    for (const [key,row] of stats) if (row.until <= mono) stats.delete(key)
+  }
+  /** @param {string} namespace @param {Scope} scope @param {keyof import('./types.js').Counts} kind */
+  function count(namespace,scope,kind) {
+    sweepStats()
+    const key = statKey(namespace,scope)
+    let row = stats.get(key)
+    if (!row) {
+      if (stats.size >= capacity.maxEntries) {
+        const oldest = stats.keys().next()
+        if (!oldest.done) stats.delete(oldest.value)
+      }
+      row = {namespace,scope:{...scope},until:0,counts:emptyCounts()}
+      stats.set(key,row)
+    }
+    row.until = performance.now()+3600000
+    row.counts[kind] = Math.min(Number.MAX_SAFE_INTEGER,row.counts[kind]+1)
+  }
+  /** @param {ProviderSelector} selector */
+  function clearStats(selector) {
+    for (const [key,row] of stats) if (row.namespace === selector.namespace && row.scope.tenantId === selector.tenantId
+      && (selector.groupId === undefined || row.scope.groupId === selector.groupId)
+      && (selector.subjectId === undefined || row.scope.subjectId === selector.subjectId)) stats.delete(key)
+  }
+  const provider = options.provider ?? memoryProvider(options.region,capacity,now,entry => count(entry.namespace,entry.scope,'evicted'))
+  const statsTimer = setInterval(sweepStats,1000)
+  /** @type {{unref?:()=>void}} */ (/** @type {unknown} */ (statsTimer)).unref?.()
+  if (provider.region !== options.region) { clearInterval(statsTimer); throw new TypeError('cache region mismatch') }
   // Distributed coherence has not been independently qualified. Do not infer it
   // from an adapter's self-description.
   let closed = false
   /** @type {WeakMap<object,TicketState>} */
   const tickets = new WeakMap()
+  let diagnosticInFlight = 0
   /** @param {string} namespace @param {string} operation @param {string} status */
   function signal(namespace, operation, status) {
-    try { void Promise.resolve(options.diagnostic?.({ namespace, operation, status })).catch(() => {}) } catch {}
+    if (!options.diagnostic || diagnosticInFlight >= 8) return
+    diagnosticInFlight++
+    try {
+      void Promise.resolve(options.diagnostic({namespace,operation,status})).catch(() => {}).finally(() => { diagnosticInFlight-- })
+    } catch { diagnosticInFlight-- }
   }
   /** @param {Event} event @returns {Promise<Caller|null>} */
   async function callerFor(event) {
@@ -148,9 +197,17 @@ export function composeCaching(options) {
   }
   /** @param {AuditEvent} e */
   async function audit(e) {
-    try { return (await options.audit?.(e))?.acknowledged === true } catch { return false }
+    if (!options.audit) return false
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let timer
+    try {
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve({acknowledged:false}),1000) })
+      const result = await Promise.race([options.audit(e),timeout])
+      return !!result && typeof result === 'object' && 'acknowledged' in result && result.acknowledged === true
+    } catch { return false }
+    finally { if (timer !== undefined) clearTimeout(timer) }
   }
-  /** @param {Caller} caller @param {Resource} resource @param {'caching.invalidate'|'caching.purge'} action @param {ProviderSelector} selector @returns {Promise<import('./index.js').Invalidation>} */
+  /** @param {Caller} caller @param {Resource} resource @param {'caching.invalidate'|'caching.purge'} action @param {ProviderSelector} selector @returns {Promise<import('./types.js').Invalidation>} */
   async function remove(caller, resource, action, selector) {
     const correlationId = crypto.randomUUID()
     /** @type {AuditEvent} */
@@ -162,6 +219,7 @@ export function composeCaching(options) {
     if (!await allowed(caller,action,resource)) return fail('rejected','access-denied')
     try {
       const result = await provider.invalidate(selector)
+      clearStats(selector)
       const status = result.coverage === 'local' ? 'completed' : 'uncertain'
       const recorded = await audit({...evidence,phase:'outcome',outcome:status})
       signal(resource.namespace,action,status)
@@ -188,7 +246,8 @@ export function composeCaching(options) {
         const result = await provider.inspect({namespace:c.declaration.namespace,tenantId:scope.tenantId,groupId:scope.groupId,
           ...(scope.subjectId ? {subjectId:scope.subjectId}:{})})
         if (!await allowed(c.caller,'caching.inspect',c.resource)) return fail('rejected','access-denied')
-        return {status:'available',...result,region:provider.region,maxTtlMs:Math.min(p.maxTtlMs,c.declaration.maxTtlMs),
+        sweepStats()
+        return {status:'available',...result,counts:{...(stats.get(statKey(c.declaration.namespace,scope))?.counts ?? emptyCounts())},region:provider.region,maxTtlMs:Math.min(p.maxTtlMs,c.declaration.maxTtlMs),
           maxStaleMs:Math.min(p.maxStaleMs,c.declaration.maxStaleMs ?? 0)}
       } catch { return fail('unavailable','provider-or-context-unavailable') }
     },
@@ -198,21 +257,23 @@ export function composeCaching(options) {
         if ('status' in c) return c
         const first = await provider.snapshot(c.key)
         const entry = first.entry
-        if (!entry) { signal(c.declaration.namespace,'lookup','miss'); return fail('miss','absent') }
+        if (!entry) { count(c.declaration.namespace,c.scope,'miss'); signal(c.declaration.namespace,'lookup','miss'); return fail('miss','absent') }
         const source = await current(c)
-        if (!source) return fail('unavailable','source-unqualified')
+        if (!source) { count(c.declaration.namespace,c.scope,'unavailable'); return fail('unavailable','source-unqualified') }
         if (!await stillAllowed(c,'caching.lookup')) return fail('rejected','access-denied')
         const last = await provider.snapshot(c.key)
-        if (closed || first.generation !== last.generation || JSON.stringify(entry) !== JSON.stringify(last.entry)) return fail('invalidated','changed-during-read')
+        if (closed || first.generation !== last.generation || JSON.stringify(entry) !== JSON.stringify(last.entry)) { count(c.declaration.namespace,c.scope,'invalidated'); return fail('invalidated','changed-during-read') }
         const time = now()
         if (!integer(time,0,Number.MAX_SAFE_INTEGER) || !evidenceValid(entry) || time < entry.validatedAt || source.validatedAt > time
           || entry.version !== source.version || entry.policyRevision !== c.policy.revision || entry.region !== c.policy.region
-          || entry.namespace !== c.declaration.namespace || JSON.stringify(entry.scope) !== JSON.stringify(c.scope)) return fail('miss','unqualified-copy')
+          || entry.namespace !== c.declaration.namespace || JSON.stringify(entry.scope) !== JSON.stringify(c.scope)) { count(c.declaration.namespace,c.scope,'miss'); return fail('miss','unqualified-copy') }
         const effectiveExpiry = Math.min(entry.expiresAt,entry.validatedAt + ttl(c))
-        if (time >= Math.min(entry.discardAt,effectiveExpiry + stale(c))) return fail('miss','expired')
+        if (time >= Math.min(entry.discardAt,effectiveExpiry + stale(c))) { count(c.declaration.namespace,c.scope,'miss'); return fail('miss','expired') }
+        if (typeof entry.payload !== 'string' || entry.payload.length > capacity.maxEntryBytes) return fail('miss','invalid-copy')
         const value = JSON.parse(entry.payload)
-        if (!jsonValue(value) || !c.declaration.validate(value)) return fail('miss','invalid-copy')
+        if (!jsonValue(value,0,{remaining:capacity.maxEntryBytes}) || !c.declaration.validate(value)) { count(c.declaration.namespace,c.scope,'miss'); return fail('miss','invalid-copy') }
         const status = time < effectiveExpiry ? 'hit' : 'stale-permitted'
+        count(c.declaration.namespace,c.scope,status === 'hit' ? 'hit':'stale')
         signal(c.declaration.namespace,'lookup',status)
         return {status,value,version:entry.version,validatedAt:entry.validatedAt,expiresAt:effectiveExpiry,ageMs:time-entry.validatedAt,scope:{...c.scope}}
       } catch { return fail('unavailable','provider-or-context-unavailable') }
@@ -238,9 +299,11 @@ export function composeCaching(options) {
         if ('status' in c) return c
         if (c.key !== state.context.key || c.caller.subjectId !== state.context.caller.subjectId || c.policy.revision !== state.context.policy.revision)
           return fail('rejected','context-changed')
-        if (!integer(ttlMs,1,ttl(c)) || !evidenceValid(evidence) || !jsonValue(value) || !c.declaration.validate(value))
+        if (!integer(ttlMs,1,ttl(c)) || !evidenceValid(evidence) || !jsonValue(value,0,{remaining:capacity.maxEntryBytes}))
           return fail('rejected','invalid-fill')
         const payload = JSON.stringify(value)
+        const copy = JSON.parse(payload)
+        if (!jsonValue(copy,0,{remaining:capacity.maxEntryBytes}) || !c.declaration.validate(copy)) return fail('rejected','invalid-fill')
         if (new TextEncoder().encode(payload).length > capacity.maxEntryBytes) return fail('rejected','entry-too-large')
         const source = await current(c)
         if (!source) return fail('unavailable','source-unqualified')
@@ -251,6 +314,7 @@ export function composeCaching(options) {
           return fail('rejected','invalid-freshness')
         const result = await provider.compareAndStore(c.key,state.generation,{scope:c.scope,namespace:c.declaration.namespace,
           version:evidence.version,validatedAt:evidence.validatedAt,expiresAt,discardAt,policyRevision:c.policy.revision,region:c.policy.region,payload})
+        count(c.declaration.namespace,c.scope,result)
         signal(c.declaration.namespace,'store',result)
         return result === 'stored' ? {status:'stored',version:evidence.version,generation:state.generation,expiresAt} : fail(result,'provider-store')
       } catch { return fail('unavailable','provider-or-context-unavailable') }
@@ -272,6 +336,6 @@ export function composeCaching(options) {
           ...(selector.subjectId !== undefined ? {subjectId:selector.subjectId}:{})})
       } catch { return fail('unavailable','provider-or-context-unavailable') }
     },
-    async close() { closed = true; await provider.close() }
+    async close() { closed = true; clearInterval(statsTimer); stats.clear(); await provider.close() }
   }
 }

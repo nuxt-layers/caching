@@ -6,7 +6,7 @@
   "private": false,
   "exports": {
     ".": {
-      "types": "./src/index.d.ts",
+      "types": "./src/types.d.ts",
       "default": "./src/index.js"
     }
   },

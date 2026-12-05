@@ -33,6 +33,7 @@ export interface AuditEvent {
   namespace: string; tenantId: string; groupId?: string; subjectId?: string
   actorId: string | null; correlationId: string; outcome?: 'completed' | 'uncertain'
 }
+export type Counts = Readonly<{ hit: number; miss: number; stale: number; invalidated: number; stored: number; superseded: number; rejected: number; unavailable: number; evicted: number }>
 export interface Diagnostic { namespace: string; operation: string; status: string }
 export interface Options<Event> {
   declarations: readonly Declaration[]
@@ -53,7 +54,7 @@ export type FillTicket = object
 export type Begin = Failure | { status: 'ready'; ticket: FillTicket }
 export type Store = Failure | { status: 'stored'; version: string; generation: string; expiresAt: number }
 export type Invalidation = Failure | { status: 'completed' | 'uncertain'; generation?: string; removed?: number; coverage: 'local' | 'uncertain'; audit: 'acknowledged' | 'unconfirmed'; correlationId: string }
-export type Inspection = Failure | { status: 'available'; entries: number; bytes: number; coverage: 'local' | 'uncertain'; region: string; maxTtlMs: number; maxStaleMs: number }
+export type Inspection = Failure | { status: 'available'; entries: number; bytes: number; coverage: 'local' | 'uncertain'; counts: Counts; region: string; maxTtlMs: number; maxStaleMs: number }
 export interface Caching<Event> {
   describe(event: Event, selector: Selector): Promise<Inspection>
   lookup(event: Event, key: Key): Promise<Lookup>

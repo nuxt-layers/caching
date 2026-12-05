@@ -1,0 +1,63 @@
+# Caching — Consumer Contract
+
+Contract 1; development candidate. Server-only TypeScript-typed ECMAScript package. Caching is disposable derived acceleration, never a system of record, access decision, or source transaction.
+
+## Install
+
+Install `@nuxt-layers/caching` from the accepted `github:nuxt-layers/caching#master` development revision after acceptance (record the resolved commit in the host lockfile). Node 26.14+, pnpm 12.25.1 development baseline. No Nuxt, database, external service or runtime package dependencies. Import only `composeCaching` and the public types from the package root. One call:
+
+```ts
+const caching = composeCaching({
+  declarations, region, resolveCaller, decide, policy, source,
+})
+```
+
+These are host-owned declarations and trusted ports defined below; no host-owned cache adapter is needed for the native provider. Close on host shutdown. No browser import, routes or environment variables.
+
+## Settings
+
+- `declarations: Declaration[]`: up to 128 immutable registrations; a duplicate or invalid declaration rejects composition. Each declares `namespace, owner, purpose, classification ('public'|'non-sensitive'), audience ('group'|'subject'), keyFields (1–32 unique names), maxTtlMs, maxStaleMs? (default 0), consistency ('local'|'distributed'), validate(Json): boolean`. TTL is positive; TTL plus stale allowance at most 24 hours. Only public source-owner opt-in may use stale results. Sensitive, personal, security-decision and secret material is not supported. Group audience requires the source to affirm identical results for all permitted callers; otherwise use subject audience. All semantic inputs (locale, policy context, filters, etc.) must be declared; values must be bounded strings. The host supplies opaque identifiers only, not raw personal data.
+- `capacity`: defaults to 512 entries, 8 MiB serialised total, 64 KiB serialised entry; positive integers, max 10,000 entries and 64 MiB total. Native FIFO eviction. Payload plus metadata counts towards the entry limit.
+- `region`: required deployment region identifier; must match live policy and provider region. `now?: () => number` defaults to system UTC epoch milliseconds. Monotonic elapsed time conservatively prevents clock rollback extending local retention; this is not a qualified UTC authority.
+- `provider?: Provider`: dedicated host-supplied, server-side adapter; defaults to native memory. Only local consistency is currently supported; distributed declarations/adapters bypass with `unavailable / unsupported-consistency`. No Redis/PostgreSQL requirement, no implicit provider failover. Recompose cold after outage/restore/provider change; never import snapshots. A supplied provider must be empty at composition, dedicated to one service instance, preserve atomic operations and prove isolation, region, expiry and capacity before adoption. Do not share native service state among workers or claim global invalidation. No persistence, replicas or backups are supported in this baseline.
+
+## Host passes
+
+All ports accept synchronous or Promise results. Supply trusted server-only implementations from source, IAM and policy owners; never fabricate context. The package has no runtime dependencies on these capabilities. Missing/failed decisions or source/policy evidence prevent unsafe disclosure. The host is responsible for bounded execution of all ports and for source-owned transactional outbox delivery where invalidations originate from committed writes.
+
+- `resolveCaller(event) => { tenantId, subjectId: string|null, assurance } | null` resolves live caller/session; never trust browser-supplied tenant, subject or assurance.
+- `decide(caller, action, resource) => { allowed: boolean, reason: string }` must enforce live session standing, group access, audience, source ownership/delegation and risk-specific recency at each decision. Resource includes namespace, owner, tenantId, optional groupId, subjectId and opaque key digest. An absent group/subject in a purge means wider scope; authorise explicitly. No wildcard authorisation is inferred.
+- `policy(caller,declaration,scope) => { allowed, revision, region, maxTtlMs, maxStaleMs }`: effective source, Configuration and Privacy restrictions, including legal holds and retention ceilings. Missing mandatory constraints deny; revision changes invalidate earlier copies on lookup. Mandatory erasure is coordinated through the authorised purge port, independently of a denied storage policy. Do not enable a use case if its jurisdiction, sensitivity, lawful disposition or cross-instance obligations cannot be met.
+- `source(declaration,scope,inputs) => { version, validatedAt } | null`: authoritative current revision and validation time in epoch milliseconds. Source revisions are opaque immutable identifiers, never reused for different results; include all dependency versions and source policy changes. Return null if freshness is uncertain. Called on each potential hit and fill. This is a source-version check, not an authoritative value read; the caller retrieves values only via source-owned public contracts.
+- Optional `audit(event) => { acknowledged }` receives requested/outcome invalidation and purge evidence with opaque tenant/actor/group/subject/correlation identifiers and qualified status, no key or payload. Only actual acknowledgement counts. Each call waits at most 1 second; invalidation/erasure continues if audit is absent or fails and reports unconfirmed evidence. Host must arrange reconciliation and risk-specific operational escalation. Never infer durable Audit capture from provider success.
+- Optional `diagnostic({namespace,operation,status}) => void` receives sanitised operational signals, no scope IDs, raw keys, payloads or provider errors; best-effort, at most eight outstanding calls. Host may connect Logging/Observability through actual public intake contracts, without treating diagnostic delivery as authoritative. No per-hit durable audit history.
+- Optional `Provider` public type: `region, consistency, snapshot(key) -> {generation, entry?}, compareAndStore(key,generation,entry) -> stored|superseded|unavailable, invalidate(selector) -> {generation,removed,coverage}, inspect(selector) -> {entries,bytes,coverage}, close()`. Snapshot and compare/store must be atomic per provider; invalidate must atomically remove matching entries and fence all outstanding fills, even when no entries match. A generation is opaque and not reused. Inspect is exact-selector, payload-free. Scope in every entry: tenantId, groupId, subjectId or null. Entries include namespace, version, policyRevision, region, validatedAt, expiresAt, discardAt, JSON payload. Validate provider return and preserve local-only coverage. Never retain entries beyond discardAt or return snapshots from a restored store. Only native provider has been implemented; no external adapter acceptance is claimed.
+
+## Client and server functions
+
+All functions are asynchronous, server-only. Public types: `Caching<Event>, Options<Event>, Declaration, Caller, Scope, Key, Selector, Provider, Lookup, Begin, Store, Invalidation, Inspection, Json`. A Key is `{namespace,groupId,inputs: Record<string,string>}`; tenant and subject are always resolved from the trusted event. Selector is `{namespace,groupId?,subjectId?}` within the resolved tenant.
+
+- `lookup(event,key)`: hit or stale-permitted with JSON value, version, validatedAt, expiresAt, ageMs and resolved scope. Other results: miss, invalidated, rejected, unavailable with stable reason. Live access and policy checked before disclosure, current source version must equal cached version, and generation/entry must remain unchanged across checks. Stale is explicitly labelled; only source-approved public data and only if the live source revision is still qualified. TTL is not authority.
+- `beginFill(event,key)`: ready with an opaque one-use, process-local object ticket or typed failure. Call before obtaining the authoritative result. Tickets expire at the effective TTL, bind actor, key, policy and provider generation; never send them to a browser.
+- `store(event,ticket,{version,validatedAt},value,ttlMs)`: stored with version/generation/expiresAt, or rejected, superseded, unavailable. Validate actual source-derived JSON and permitted lifetime; no automatic source write. The source's validatedAt starts the lifetime, not receipt time. Older or in-flight invalidated fills cannot resurrect entries. Source revision is rechecked before store. Obtain new ticket for every retry.
+- `invalidate(event,key)`: authorised key invalidation. `purge(event,selector)`: authorised group, subject, namespace or tenant-scoped removal. Both return completed or uncertain, generation/removed when known, coverage (local or uncertain), audit (acknowledged or unconfirmed), correlationId; or typed rejection/unavailable. Duplicate or delayed events conservatively remove matching entries again; never reinsert payloads. Purge clears affected local aggregates. No global completion assertion; all active instances must be addressed by the host or source use case disabled. For subject erasure, target all applicable subject-scoped namespaces; group representations must not contain personal data.
+- `describe(event,selector)`: effective limits, region, local coverage, entry/byte count and bounded per-instance scoped counters (hit, miss, stale, invalidated, stored, superseded, rejected, unavailable, evicted). Counts are best-effort since first observation, capped at the entry capacity and expire after one hour of inactivity; unavailable or expired counters are not historical evidence. Exact group required; subject audience also requires exact subject. No keys, payloads or cross-tenant aggregates.
+- `close()`: stop timers and discard all native data; further operations unavailable. Lifecycle is operator-owned; do not expose close to requests.
+
+A failure is `{status:'rejected'|'unavailable'|'miss'|'invalidated'|'superseded',reason:string}`. Typical reasons: access-denied, policy-denied, invalid-key, invalid-selector, unsupported-consistency, source-unqualified, unqualified-copy, expired, invalid-fill, invalid-ticket, expired-ticket, context-changed, source-changed, invalid-freshness, provider-store, provider-or-context-unavailable, closed. Treat unknown or unavailable as no cached value. Source fallback is permitted only via the source's own authorised read; never turn rejection into permission.
+
+## Permissions
+
+`caching.lookup` for scoped reads; `caching.fill` only trusted source owners/delegated consumers; `caching.invalidate` only source-owner change or authorised operator; `caching.purge` privileged bounded disposal, including mandatory privacy actions; `caching.inspect` authorised operational aggregate only. Host decides exact resource, tenant/group/audience, risk and assurance; unknown/failed decisions deny. Purge is not a source deletion or confirmed global erasure.
+
+## Screens
+
+Not applicable. Optional future host-owned diagnostics only; no UI or automatic route.
+
+## Headless surface
+
+All operations above are available without Nuxt. Native memory is process-local, capacity bounded, timer-swept every second (subject to event-loop scheduling), no disk persistence or backup. Entries contain only approved derived non-sensitive JSON plus opaque scope, hashed logical identity, revision, policy, region and expiry. Counters and tickets are disposable, not evidence. Provider credentials are never consumed by the core. Native lookup is never authority; protected reads always recheck access and source version. No personal values, credentials or security decisions permitted. A host that cannot establish required freshness or all-copy erasure must not cache that use case. The source remains responsible for lawful authoritative disposition.
+
+## You will hit this
+
+Identifiers use 1–128 ASCII letters/digits/underscore/dot/colon/hyphen beginning with an alphanumeric character. Inputs are exact declared fields, at most 512 characters each. JSON depth and size are bounded. Provider invalidation fences all in-flight fills even outside the purged selector (conservative availability trade-off; their stored entries are not deleted). No cross-process coherence, durable metrics, exactly-once refresh, scheduled background work or global erasure is implied. Optional read-through is composed by the consumer with lookup, beginFill, its source read and store; no source work is executed by the cache. See the public example for a synthetic independent consumer. External providers, production acceptance and integrated source/IAM/Audit behaviour remain unverified.

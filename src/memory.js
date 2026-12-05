@@ -1,6 +1,6 @@
-/** @typedef {import('./index.js').Entry} Entry */
-/** @typedef {import('./index.js').Provider} Provider */
-/** @typedef {import('./index.js').ProviderSelector} Selector */
+/** @typedef {import('./types.js').Entry} Entry */
+/** @typedef {import('./types.js').Provider} Provider */
+/** @typedef {import('./types.js').ProviderSelector} Selector */
 
 /** @param {Entry} entry @param {Selector} selector @param {string} key */
 function matches(entry, selector, key) {
@@ -10,8 +10,8 @@ function matches(entry, selector, key) {
     && (selector.key === undefined || key === selector.key)
 }
 
-/** @param {string} region @param {{maxEntries:number,maxBytes:number,maxEntryBytes:number}} capacity @param {()=>number} now @returns {Provider} */
-export function memoryProvider(region, capacity, now) {
+/** @param {string} region @param {{maxEntries:number,maxBytes:number,maxEntryBytes:number}} capacity @param {()=>number} now @param {(entry:Entry)=>void} onEviction @returns {Provider} */
+export function memoryProvider(region, capacity, now, onEviction) {
   /** @type {Map<string,{entry:Entry,bytes:number,deadline:number}>} */
   const entries = new Map()
   let generation = crypto.randomUUID()
@@ -56,6 +56,8 @@ export function memoryProvider(region, capacity, now) {
       while (entries.size >= capacity.maxEntries || bytes + size > capacity.maxBytes) {
         const oldest = entries.keys().next()
         if (oldest.done) return 'unavailable'
+        const evicted = entries.get(oldest.value)
+        if (evicted) onEviction(evicted.entry)
         remove(oldest.value)
       }
       entries.set(key, { entry: structuredClone(entry), bytes: size, deadline: performance.now() + entry.discardAt - time })
