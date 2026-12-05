@@ -14,7 +14,7 @@ import { memoryProvider } from './memory.js'
 /** @typedef {import('./types.js').Json} Json */
 /** @typedef {import('./types.js').AuditEvent} AuditEvent */
 /** @typedef {{caller:Caller,declaration:Declaration,scope:Scope,resource:Resource,policy:Policy,key:string,inputs:Readonly<Record<string,string>>}} Context */
-/** @typedef {{context:Context,generation:string,key:Key,deadline:number}} TicketState */
+/** @typedef {{context:Context,generation:string,entryToken?:string,key:Key,deadline:number}} TicketState */
 
 const MAX_TTL = 86_400_000
 /** @param {unknown} value @returns {value is string} */
@@ -119,14 +119,35 @@ export function composeCaching(options) {
       && (selector.subjectId === undefined || row.scope.subjectId === selector.subjectId)) stats.delete(key)
   }
   const provider = options.provider ?? memoryProvider(options.region,capacity,now,entry => count(entry.namespace,entry.scope,'evicted'))
-  const statsTimer = setInterval(sweepStats,1000)
+  const statsTimer = setInterval(() => { sweepStats(); sweepTickets() },1000)
   /** @type {{unref?:()=>void}} */ (/** @type {unknown} */ (statsTimer)).unref?.()
   if (provider.region !== options.region) { clearInterval(statsTimer); throw new TypeError('cache region mismatch') }
   // Distributed coherence has not been independently qualified. Do not infer it
   // from an adapter's self-description.
   let closed = false
-  /** @type {WeakMap<object,TicketState>} */
-  const tickets = new WeakMap()
+  let unsafe = false
+  /** @type {Map<object,TicketState>} */
+  const tickets = new Map()
+  const invalidatedTickets = new WeakSet()
+  const ticketCapacity = Math.min(capacity.maxEntries,512)
+  function sweepTickets() {
+    const mono = performance.now()
+    for (const [ticket,state] of tickets) if (state.deadline <= mono) {
+      tickets.delete(ticket); invalidatedTickets.add(ticket)
+    }
+  }
+  /** @param {ProviderSelector} selector */
+  function clearTickets(selector) {
+    for (const [ticket,state] of tickets) {
+      const c = state.context
+      if (c.declaration.namespace === selector.namespace && c.scope.tenantId === selector.tenantId &&
+        (selector.groupId === undefined || c.scope.groupId === selector.groupId) &&
+        (selector.subjectId === undefined || c.scope.subjectId === selector.subjectId) &&
+        (selector.key === undefined || c.key === selector.key)) {
+        tickets.delete(ticket); invalidatedTickets.add(ticket)
+      }
+    }
+  }
   let diagnosticInFlight = 0
   /** @param {string} namespace @param {string} operation @param {string} status */
   function signal(namespace, operation, status) {
@@ -148,6 +169,7 @@ export function composeCaching(options) {
   /** @param {Event} event @param {Key} request @param {Action} action @returns {Promise<Context|Failure>} */
   async function context(event, request, action) {
     if (closed) return fail('unavailable','closed')
+    if (unsafe && action !== 'caching.invalidate') return fail('unavailable','invalidation-uncertain')
     const declaration = declarations.get(request?.namespace)
     if (!declaration || !id(request.groupId) || !request.inputs || typeof request.inputs !== 'object') return fail('rejected','invalid-key')
     if (declaration.consistency !== 'local' || provider.consistency !== 'local') return fail('unavailable','unsupported-consistency')
@@ -160,7 +182,10 @@ export function composeCaching(options) {
     const scope = Object.freeze({ tenantId: caller.tenantId, groupId: request.groupId, subjectId: declaration.audience === 'subject' ? caller.subjectId : null })
     const key = await digest(JSON.stringify([declaration.namespace,declaration.owner,scope.tenantId,scope.groupId,scope.subjectId,Object.entries(inputs)]))
     const resource = Object.freeze({ namespace: declaration.namespace, owner: declaration.owner, ...scope, key })
-    if (!await allowed(caller,action,resource)) return fail('rejected','access-denied')
+    if (!await allowed(caller,action,resource)) {
+      if (action === 'caching.invalidate') await deniedAudit(caller,action,resource)
+      return fail('rejected','access-denied')
+    }
     const policy = await options.policy(caller,declaration,scope)
     if (!validPolicy(policy) || policy.region !== provider.region) return fail('rejected','policy-denied')
     return { caller,declaration,scope,resource,policy:{...policy},key,inputs }
@@ -186,13 +211,16 @@ export function composeCaching(options) {
     const declaration = declarations.get(selector?.namespace)
     if (closed) return fail('unavailable','closed')
     if (!declaration || (selector.groupId !== undefined && !id(selector.groupId)) ||
-      (selector.subjectId !== undefined && !id(selector.subjectId))) return fail('rejected','invalid-selector')
+      (selector.subjectId !== undefined && (!id(selector.subjectId) || declaration.audience !== 'subject'))) return fail('rejected','invalid-selector')
     const caller = await callerFor(event)
     if (!caller) return fail('rejected','access-denied')
     const resource = { namespace:declaration.namespace,owner:declaration.owner,tenantId:caller.tenantId,
       ...(selector.groupId !== undefined ? {groupId:selector.groupId}:{}),
       ...(selector.subjectId !== undefined ? {subjectId:selector.subjectId}:{}) }
-    if (!await allowed(caller,action,resource)) return fail('rejected','access-denied')
+    if (!await allowed(caller,action,resource)) {
+      if (action === 'caching.inspect' || action === 'caching.purge') await deniedAudit(caller,action,resource)
+      return fail('rejected','access-denied')
+    }
     return { caller,declaration,resource }
   }
   /** @param {AuditEvent} e */
@@ -207,6 +235,13 @@ export function composeCaching(options) {
     } catch { return false }
     finally { if (timer !== undefined) clearTimeout(timer) }
   }
+  /** @param {Caller} caller @param {'caching.inspect'|'caching.invalidate'|'caching.purge'} action @param {Resource} resource */
+  async function deniedAudit(caller,action,resource) {
+    await audit({action,phase:'outcome',namespace:resource.namespace,tenantId:caller.tenantId,actorId:caller.subjectId,
+      correlationId:crypto.randomUUID(),outcome:'rejected',
+      ...(resource.groupId !== undefined ? {groupId:resource.groupId}:{}),
+      ...(typeof resource.subjectId === 'string' ? {subjectId:resource.subjectId}:{})})
+  }
   /** @param {Caller} caller @param {Resource} resource @param {'caching.invalidate'|'caching.purge'} action @param {ProviderSelector} selector @returns {Promise<import('./types.js').Invalidation>} */
   async function remove(caller, resource, action, selector) {
     const correlationId = crypto.randomUUID()
@@ -216,16 +251,22 @@ export function composeCaching(options) {
       ...(selector.subjectId !== undefined ? {subjectId:selector.subjectId}:{}) }
     const requested = await audit(evidence)
     // Erasure and invalidation must not be prevented by an unavailable evidence sink.
-    if (!await allowed(caller,action,resource)) return fail('rejected','access-denied')
+    if (!await allowed(caller,action,resource)) {
+      await audit({...evidence,phase:'outcome',outcome:'rejected'})
+      return fail('rejected','access-denied')
+    }
+    clearTickets(selector)
+    clearStats(selector)
     try {
       const result = await provider.invalidate(selector)
-      clearStats(selector)
       const status = result.coverage === 'local' ? 'completed' : 'uncertain'
+      if (status === 'uncertain') unsafe = true
       const recorded = await audit({...evidence,phase:'outcome',outcome:status})
       signal(resource.namespace,action,status)
       return {status,generation:result.generation,removed:result.removed,coverage:result.coverage,
         audit:requested && recorded ? 'acknowledged':'unconfirmed',correlationId}
     } catch {
+      unsafe = true
       const recorded = await audit({...evidence,phase:'outcome',outcome:'uncertain'})
       signal(resource.namespace,action,'uncertain')
       return {status:'uncertain',coverage:'uncertain',audit:requested && recorded ? 'acknowledged':'unconfirmed',correlationId}
@@ -242,6 +283,7 @@ export function composeCaching(options) {
         const scope = { tenantId:c.caller.tenantId,groupId:selector.groupId,subjectId:selector.subjectId ?? null }
         const p = await options.policy(c.caller,c.declaration,scope)
         if (!validPolicy(p) || p.region !== provider.region) return fail('rejected','policy-denied')
+        if (unsafe) return fail('unavailable','invalidation-uncertain')
         if (c.declaration.consistency !== 'local' || provider.consistency !== 'local') return fail('unavailable','unsupported-consistency')
         const result = await provider.inspect({namespace:c.declaration.namespace,tenantId:scope.tenantId,groupId:scope.groupId,
           ...(scope.subjectId ? {subjectId:scope.subjectId}:{})})
@@ -262,9 +304,11 @@ export function composeCaching(options) {
         if (!source) { count(c.declaration.namespace,c.scope,'unavailable'); return fail('unavailable','source-unqualified') }
         if (!await stillAllowed(c,'caching.lookup')) return fail('rejected','access-denied')
         const last = await provider.snapshot(c.key)
-        if (closed || first.generation !== last.generation || JSON.stringify(entry) !== JSON.stringify(last.entry)) { count(c.declaration.namespace,c.scope,'invalidated'); return fail('invalidated','changed-during-read') }
+        if (closed || unsafe || first.generation !== last.generation || first.entryToken !== last.entryToken || JSON.stringify(entry) !== JSON.stringify(last.entry)) { count(c.declaration.namespace,c.scope,'invalidated'); return fail('invalidated','changed-during-read') }
         const time = now()
         if (!integer(time,0,Number.MAX_SAFE_INTEGER) || !evidenceValid(entry) || time < entry.validatedAt || source.validatedAt > time
+          || source.validatedAt < entry.validatedAt || !integer(entry.expiresAt,entry.validatedAt+1,entry.validatedAt+MAX_TTL)
+          || !integer(entry.discardAt,entry.expiresAt,entry.validatedAt+MAX_TTL)
           || entry.version !== source.version || entry.policyRevision !== c.policy.revision || entry.region !== c.policy.region
           || entry.namespace !== c.declaration.namespace || JSON.stringify(entry.scope) !== JSON.stringify(c.scope)) { count(c.declaration.namespace,c.scope,'miss'); return fail('miss','unqualified-copy') }
         const effectiveExpiry = Math.min(entry.expiresAt,entry.validatedAt + ttl(c))
@@ -283,14 +327,19 @@ export function composeCaching(options) {
         const c = await context(event,request,'caching.fill')
         if ('status' in c) return c
         const snapshot = await provider.snapshot(c.key)
+        if (closed || unsafe) return fail('unavailable','invalidation-uncertain')
+        sweepTickets()
+        if (tickets.size >= ticketCapacity) return fail('unavailable','fill-capacity')
         const ticket = Object.freeze({})
-        tickets.set(ticket,{context:c,generation:snapshot.generation,key:{namespace:c.declaration.namespace,groupId:c.scope.groupId,inputs:{...c.inputs}},
+        tickets.set(ticket,{context:c,generation:snapshot.generation,entryToken:snapshot.entryToken,key:{namespace:c.declaration.namespace,groupId:c.scope.groupId,inputs:{...c.inputs}},
           deadline:performance.now()+ttl(c)})
         return {status:'ready',ticket}
       } catch { return fail('unavailable','provider-or-context-unavailable') }
     },
     async store(event,ticket,evidence,value,ttlMs) {
       try {
+        if (closed || unsafe) return fail('unavailable',closed ? 'closed':'invalidation-uncertain')
+        if (invalidatedTickets.has(ticket)) { invalidatedTickets.delete(ticket); return fail('superseded','invalidated-ticket') }
         const state = tickets.get(ticket)
         if (!state) return fail('rejected','invalid-ticket')
         tickets.delete(ticket)
@@ -310,9 +359,9 @@ export function composeCaching(options) {
         if (source.version !== evidence.version || source.validatedAt < evidence.validatedAt) return fail('superseded','source-changed')
         if (!await stillAllowed(c,'caching.fill')) return fail('rejected','access-denied')
         const time = now(), expiresAt = evidence.validatedAt+ttlMs, discardAt = expiresAt+stale(c)
-        if (!integer(time,0,Number.MAX_SAFE_INTEGER) || evidence.validatedAt > time || source.validatedAt > time || time >= expiresAt || closed)
+        if (!integer(time,0,Number.MAX_SAFE_INTEGER) || evidence.validatedAt > time || source.validatedAt > time || time >= expiresAt || closed || unsafe)
           return fail('rejected','invalid-freshness')
-        const result = await provider.compareAndStore(c.key,state.generation,{scope:c.scope,namespace:c.declaration.namespace,
+        const result = await provider.compareAndStore(c.key,state.generation,state.entryToken,{scope:c.scope,namespace:c.declaration.namespace,
           version:evidence.version,validatedAt:evidence.validatedAt,expiresAt,discardAt,policyRevision:c.policy.revision,region:c.policy.region,payload})
         count(c.declaration.namespace,c.scope,result)
         signal(c.declaration.namespace,'store',result)
@@ -336,6 +385,6 @@ export function composeCaching(options) {
           ...(selector.subjectId !== undefined ? {subjectId:selector.subjectId}:{})})
       } catch { return fail('unavailable','provider-or-context-unavailable') }
     },
-    async close() { closed = true; clearInterval(statsTimer); stats.clear(); await provider.close() }
+    async close() { closed = true; clearInterval(statsTimer); stats.clear(); tickets.clear(); await provider.close() }
   }
 }

@@ -95,3 +95,22 @@ test('audit failure cannot block scoped erasure; receipt is not confirmed',async
   assert.equal(result.status,'completed');assert.equal(result.audit,'unconfirmed')
   assert.equal((await f.c.lookup(f.caller,f.key)).status,'miss')
 })
+
+test('concurrent fills cannot overwrite a newer entry using an earlier snapshot',async t=>{
+  const f=fixture();t.after(()=>f.c.close())
+  const old=await f.c.beginFill(f.caller,f.key)
+  const recent=await f.c.beginFill(f.caller,f.key)
+  assert.equal((await f.c.store(f.caller,recent.ticket,f.evidence(),'new',1000)).status,'stored')
+  assert.equal((await f.c.store(f.caller,old.ticket,f.evidence(),'old',1000)).status,'superseded')
+  assert.equal((await f.c.lookup(f.caller,f.key)).value,'new')
+})
+test('uncertain provider invalidation suspends all cached disclosure',async t=>{
+  const provider={region:'uk',consistency:'local',snapshot:()=>({generation:'g1'}),
+    compareAndStore:()=> 'stored',invalidate:()=>{throw Error('outage')},
+    inspect:()=>({entries:0,bytes:0,coverage:'local'}),close:()=>{}}
+  const f=fixture({provider});t.after(()=>f.c.close())
+  const receipt=await f.c.purge(f.caller,{namespace:'sample',groupId:'group'})
+  assert.equal(receipt.status,'uncertain')
+  assert.equal((await f.c.lookup(f.caller,f.key)).reason,'invalidation-uncertain')
+  assert.equal((await f.c.beginFill(f.caller,f.key)).reason,'invalidation-uncertain')
+})

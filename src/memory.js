@@ -12,7 +12,7 @@ function matches(entry, selector, key) {
 
 /** @param {string} region @param {{maxEntries:number,maxBytes:number,maxEntryBytes:number}} capacity @param {()=>number} now @param {(entry:Entry)=>void} onEviction @returns {Provider} */
 export function memoryProvider(region, capacity, now, onEviction) {
-  /** @type {Map<string,{entry:Entry,bytes:number,deadline:number}>} */
+  /** @type {Map<string,{entry:Entry,bytes:number,deadline:number,token:string}>} */
   const entries = new Map()
   let generation = crypto.randomUUID()
   let bytes = 0
@@ -40,12 +40,12 @@ export function memoryProvider(region, capacity, now, onEviction) {
       if (closed) throw new Error('closed')
       sweep()
       const item = entries.get(key)
-      return { generation, ...(item ? { entry: structuredClone(item.entry) } : {}) }
+      return { generation, ...(item ? { entry: structuredClone(item.entry), entryToken:item.token } : {}) }
     },
-    compareAndStore(key, expected, entry) {
+    compareAndStore(key, expected, entryToken, entry) {
       if (closed) return 'unavailable'
       sweep()
-      if (expected !== generation) return 'superseded'
+      if (expected !== generation || entryToken !== entries.get(key)?.token) return 'superseded'
       const time = now()
       if (!Number.isSafeInteger(time) || time < entry.validatedAt || time >= entry.discardAt) return 'superseded'
       const size = new TextEncoder().encode(JSON.stringify(entry)).length
@@ -60,7 +60,7 @@ export function memoryProvider(region, capacity, now, onEviction) {
         if (evicted) onEviction(evicted.entry)
         remove(oldest.value)
       }
-      entries.set(key, { entry: structuredClone(entry), bytes: size, deadline: performance.now() + entry.discardAt - time })
+      entries.set(key, { entry: structuredClone(entry), bytes: size, deadline: performance.now() + entry.discardAt - time, token:crypto.randomUUID() })
       bytes += size
       return 'stored'
     },

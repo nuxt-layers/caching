@@ -17,21 +17,21 @@ export interface Entry {
   scope: Scope; namespace: string; version: string; policyRevision: string; region: string
   validatedAt: number; expiresAt: number; discardAt: number; payload: string
 }
-export interface ProviderSnapshot { generation: string; entry?: Entry }
+export interface ProviderSnapshot { generation: string; entryToken?: string; entry?: Entry }
 export interface ProviderSelector { namespace: string; tenantId: string; groupId?: string; subjectId?: string; key?: string }
 export interface Provider {
   readonly region: string
   readonly consistency: 'local' | 'distributed'
   snapshot(key: string): Awaitable<ProviderSnapshot>
-  compareAndStore(key: string, generation: string, entry: Entry): Awaitable<'stored' | 'superseded' | 'unavailable'>
+  compareAndStore(key: string, generation: string, entryToken: string | undefined, entry: Entry): Awaitable<'stored' | 'superseded' | 'unavailable'>
   invalidate(selector: ProviderSelector): Awaitable<{ generation: string; removed: number; coverage: 'local' | 'uncertain' }>
   inspect(selector: ProviderSelector): Awaitable<{ entries: number; bytes: number; coverage: 'local' | 'uncertain' }>
   close(): Awaitable<void>
 }
 export interface AuditEvent {
-  action: 'caching.invalidate' | 'caching.purge'; phase: 'requested' | 'outcome'
+  action: 'caching.invalidate' | 'caching.purge' | 'caching.inspect'; phase: 'requested' | 'outcome'
   namespace: string; tenantId: string; groupId?: string; subjectId?: string
-  actorId: string | null; correlationId: string; outcome?: 'completed' | 'uncertain'
+  actorId: string | null; correlationId: string; outcome?: 'completed' | 'uncertain' | 'rejected'
 }
 export type Counts = Readonly<{ hit: number; miss: number; stale: number; invalidated: number; stored: number; superseded: number; rejected: number; unavailable: number; evicted: number }>
 export interface Diagnostic { namespace: string; operation: string; status: string }
