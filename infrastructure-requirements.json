@@ -7,10 +7,10 @@
       "kind": "database",
       "port": "database",
       "contract": "CONTRACT.md",
-      "compatibility": "PostgreSQL 18 application-postgresql, pg-compatible pool, owner-scoped migration and runtime roles, UNLOGGED derived entries excluded from backups, durable barriers/state/operations, LISTEN/NOTIFY; encryption at rest required for personal/confidential shared values.",
+      "compatibility": "PostgreSQL 18 application-postgresql, pg-compatible pool, owner-scoped migration and runtime roles, UNLOGGED derived entries excluded from backups, durable barriers/state/operations, LISTEN/NOTIFY; encryption at rest required for personal/confidential shared values. Verified two-sweep removal capacity envelope at the admitted workload, durable purge progress and failure recovery; never serve subject-bearing entries from unverified peer-local copies.",
       "optional": true,
       "absenceBehavior": "Memory-only caching remains available; refuse shared/layered namespaces or required startup guarantees; administration disabled.",
-      "failureBehavior": "Shared tier misses and stores unavailable, qualified failed/partial receipts; memory and authoritative sources unaffected; recovery barriers required before shared reads."
+      "failureBehavior": "Shared tier misses and stores unavailable, qualified failed/partial receipts; memory and authoritative sources unaffected; recovery barriers required before shared reads. Keep invalidated entries unreadable, qualify pending/overdue removal, and recover before resuming affected reads."
     }
   ]
 }

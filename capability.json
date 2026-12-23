@@ -66,7 +66,7 @@
       "capability": "UUIDGenerator",
       "contractVersion": null,
       "optional": false,
-      "purpose": "Durable operations; UUIDv4 identifiers for durable administrative and custodian operations.",
+      "purpose": "Mandatory for durable administrative and custodian mode; approved generate-uuid v4 semantic contract, owner-local adapter until public export is published.",
       "contractStatus": "unpublished",
       "interfaces": [
         "generate-uuid"
@@ -90,10 +90,9 @@
     },
     {
       "capability": "Audit",
-      "contractVersion": null,
+      "contractVersion": "^1",
       "optional": true,
       "purpose": "Administration enabled; Accountable evidence for administrative and custodian operations through the host-composed signal sink.",
-      "contractStatus": "unpublished",
       "interfaces": [
         "evidence-intake"
       ]
@@ -143,7 +142,7 @@
     {
       "port": "database",
       "optional": true,
-      "purpose": "Required with shared/layered tier and administration"
+      "purpose": "Required with shared/layered tier and administration; verified removal capacity and owner-scoped roles."
     },
     {
       "port": "signals",
@@ -154,6 +153,21 @@
       "port": "protectedBinding",
       "optional": true,
       "purpose": "Required for protected HTTP and authority-bound operations"
+    },
+    {
+      "port": "installationId",
+      "optional": false,
+      "purpose": "Verified installation context for digest requests and protected scope"
+    },
+    {
+      "port": "cryptoPolicy",
+      "optional": false,
+      "purpose": "Approved Cryptographic profile policy for cache digests"
+    },
+    {
+      "port": "cryptoAuthority",
+      "optional": false,
+      "purpose": "Trusted Cryptographic authority for the Caching processing context"
     }
   ]
 }
