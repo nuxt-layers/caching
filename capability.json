@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "1",
+  "name": "@nuxt-layers/caching",
+  "version": "0.1.0",
+  "classification": "foundation",
+  "status": "target-contract",
+  "provides": [
+    {
+      "capability": "Caching",
+      "contractVersion": "1",
+      "interfaces": [
+        "cache-read",
+        "cache-write",
+        "cache-invalidation",
+        "namespace-declaration",
+        "cache-status",
+        "cache-administration",
+        "privacy-custodian",
+        "cache-http",
+        "task-handlers",
+        "settings-declaration",
+        "operational-signals",
+        "error-definitions",
+        "administration-workspace",
+        "help-resources",
+        "internationalisation-resources"
+      ]
+    }
+  ],
+  "requires": [
+    {
+      "capability": "Clock",
+      "contractVersion": "^1",
+      "optional": false,
+      "purpose": "Core operations; Trusted current instant for freshness, expiry, barriers and receipts through the host clock provider.",
+      "interfaces": [
+        "current-time"
+      ]
+    },
+    {
+      "capability": "Clock",
+      "contractVersion": "^1",
+      "optional": true,
+      "purpose": "Administration workspace; Locale-aware presentation of times and durations in the workspace.",
+      "interfaces": [
+        "temporal-formatting"
+      ]
+    },
+    {
+      "capability": "Cryptographic",
+      "contractVersion": "^1",
+      "optional": false,
+      "purpose": "Core operations; Named SHA-256 profile for key, audience, tag and subject digests under cryptographic agility.",
+      "interfaces": [
+        "content-digests"
+      ]
+    },
+    {
+      "capability": "ErrorNormalisation",
+      "contractVersion": null,
+      "optional": false,
+      "purpose": "Error catalogue and protected routes; Publish the Caching catalogue in the canonical schema and project safe public errors and Problem Details.",
+      "contractStatus": "unpublished"
+    },
+    {
+      "capability": "UUIDGenerator",
+      "contractVersion": null,
+      "optional": false,
+      "purpose": "Mandatory for durable administrative and custodian mode; approved generate-uuid v4 semantic contract, owner-local adapter until public export is published.",
+      "contractStatus": "unpublished",
+      "interfaces": [
+        "generate-uuid"
+      ]
+    },
+    {
+      "capability": "Configuration",
+      "contractVersion": "^1",
+      "optional": true,
+      "purpose": "Governed settings; Contribute caching.* setting declarations so Configuration governs them with matching validation; the host passes effective values.",
+      "interfaces": [
+        "setting-declaration"
+      ]
+    },
+    {
+      "capability": "Scheduler",
+      "contractVersion": null,
+      "optional": true,
+      "purpose": "Shared tier; Run the registered shared-tier sweep task through the ADR-0012 tasks shape, or the host's own scheduler.",
+      "contractStatus": "unpublished"
+    },
+    {
+      "capability": "Audit",
+      "contractVersion": "^1",
+      "optional": true,
+      "purpose": "Administration enabled; Accountable evidence for administrative and custodian operations through the host-composed signal sink.",
+      "interfaces": [
+        "evidence-intake"
+      ]
+    },
+    {
+      "capability": "Logging",
+      "contractVersion": null,
+      "optional": true,
+      "purpose": "Diagnostics; Sanitised technical diagnostics through the host-composed signal sink.",
+      "contractStatus": "unpublished",
+      "interfaces": [
+        "diagnostic-intake"
+      ]
+    },
+    {
+      "capability": "UI",
+      "contractVersion": null,
+      "optional": true,
+      "purpose": "Administration workspace; Shared components for the optional administration workspace.",
+      "contractStatus": "unpublished",
+      "interfaces": [
+        "component-library"
+      ]
+    },
+    {
+      "capability": "ThemeManager",
+      "contractVersion": null,
+      "optional": true,
+      "purpose": "Administration workspace; Effective theme for the optional administration workspace.",
+      "contractStatus": "unpublished",
+      "interfaces": [
+        "effective-theme"
+      ]
+    }
+  ],
+  "publicExports": [
+    ".",
+    "./core",
+    "./contracts"
+  ],
+  "ports": [
+    {
+      "port": "clock",
+      "optional": false,
+      "purpose": "Qualified current time"
+    },
+    {
+      "port": "database",
+      "optional": true,
+      "purpose": "Required with shared/layered tier and administration; verified removal capacity and owner-scoped roles."
+    },
+    {
+      "port": "signals",
+      "optional": true,
+      "purpose": "Evidence sink mandatory with administration; optional diagnostics and metrics"
+    },
+    {
+      "port": "protectedBinding",
+      "optional": true,
+      "purpose": "Required for protected HTTP and authority-bound operations"
+    },
+    {
+      "port": "installationId",
+      "optional": false,
+      "purpose": "Verified installation context for digest requests and protected scope"
+    },
+    {
+      "port": "cryptoPolicy",
+      "optional": false,
+      "purpose": "Approved Cryptographic profile policy for cache digests"
+    },
+    {
+      "port": "cryptoAuthority",
+      "optional": false,
+      "purpose": "Trusted Cryptographic authority for the Caching processing context"
+    }
+  ]
+}
