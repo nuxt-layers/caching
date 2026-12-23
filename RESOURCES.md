@@ -4,7 +4,7 @@ The external documents this repository relies on. Other documents name these ent
 
 ## Governing architecture
 
-Normative. Reviewed at `nuxt-layers/architecture` commit `de36c73ea30f89d5e925d991cdfc10e8079408be`.
+Normative. General governing documents reviewed at `nuxt-layers/architecture` master commit `de36c73ea30f89d5e925d991cdfc10e8079408be`. The owner-approved Caching-specific refinements are incorporated at immutable revision `2f6a4de29064f8c8729f3aa25d06373efcf4a1c4` in [architecture PR #192](https://github.com/nuxt-layers/architecture/pull/192). That governing PR must merge before Caching PR #2; the design and descriptor rows reference this exact revision, not an assertion that it is already on master.
 
 | Entry | Governs | Verified reference |
 |---|---|---|
@@ -15,8 +15,8 @@ Normative. Reviewed at `nuxt-layers/architecture` commit `de36c73ea30f89d5e925d9
 | ADR-0012 | Composition, contract and dependencies | [ADR-0012-trivial-composition.md](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/decisions/ADR-0012-trivial-composition.md) |
 | ADR-0013 | Toolchain | [ADR-0013-development-toolchain-baseline.md](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/decisions/ADR-0013-development-toolchain-baseline.md) |
 
-| Approved caching design | Purpose, bounds, operations, permission and acceptance requirements | [Design](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/services/caching/services-record.md) |
-| Caching descriptor | Conceptual interfaces and required relationships | [artefact.json](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/services/caching/artefact.json) |
+| Approved caching design | Purpose, bounds, operations, permission and acceptance requirements | [Design](https://github.com/nuxt-layers/architecture/blob/2f6a4de29064f8c8729f3aa25d06373efcf4a1c4/docs/services/caching/services-record.md) |
+| Caching descriptor | Conceptual interfaces and required relationships | [artefact.json](https://github.com/nuxt-layers/architecture/blob/2f6a4de29064f8c8729f3aa25d06373efcf4a1c4/docs/services/caching/artefact.json) |
 | ADR-0021 | Machine-assisted engineering method | [Decision](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/decisions/ADR-0021-outcome-directed-machine-assisted-development.md) |
 | architecture standard | Applicable normative requirements | [Standard](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/standards/architecture-standard.md) |
 | capability standard | Applicable normative requirements | [Standard](https://github.com/nuxt-layers/architecture/blob/de36c73ea30f89d5e925d991cdfc10e8079408be/docs/standards/capability-standard.md) |
