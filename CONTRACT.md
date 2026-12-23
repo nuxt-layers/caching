@@ -19,9 +19,14 @@ import { composeCaching } from '@nuxt-layers/caching/core'
 import type { NamespaceDeclaration } from '@nuxt-layers/caching/contracts'
 const declaration: NamespaceDeclaration = {
   namespace: 'booking.advisory', revision: 1, purpose: 'advisory-summary',
-  classification: 'public', partitions: ['tenant'], audience: 'shared',
-  keyInputs: [{ name: 'resource', type: 'string', required: true, maxLength: 96 }],
-  revisionModel: 'ordered', ttlSeconds: { default: 30, maximum: 60 },
+  classification: 'public', partitions: ['group'], audience: 'shared',
+  keyInputs: [
+    { name: 'query', type: 'string', required: true, maxLength: 512 },
+    { name: 'ruleRevision', type: 'revision', required: true },
+    { name: 'sourceRevision', type: 'revision', required: true },
+    { name: 'locale', type: 'locale', required: true }
+  ],
+  revisionModel: 'opaque', ttlSeconds: { default: 30, maximum: 30 },
   consistency: 'instance', tier: 'memory', subjectTagged: false
 }
 const caching = await composeCaching({
@@ -32,7 +37,7 @@ const caching = await composeCaching({
 const bookingCache = caching.cacheFor('booking.advisory')
 // Bind bookingCache only to the declaring owner; it never imports Caching at runtime.
 ```
-The host selects the declarations from trusted, public artefact contributions; the literal above illustrates their shape, not a second host-owned cache policy. Shared mode adds the scoped database and migrations, task registration, and settings; administration additionally supplies Audit and protected binding; optional workspace consumes UI, effective theme and temporal formatting. No custom host cache adapter, store or route implementation is permitted. Register returned tasks with the host's sole runner. The Nuxt plugin binds the same composed service; it does not initialise a second service. Route placement and presentation enablement are host choices; no dynamic runtime registry. Do not install a substitute as production.
+This Booking example is limited to explicitly public, non-personal advisory projections in the verified owning-group partition. The query key is a canonical bounded representation of every filter (resource, interval, quantity, pagination and category/location); if not representable within its declaration, bypass rather than truncate. Require current known source and rule revisions. Restricted or revocation-sensitive results require a separately accepted declaration and qualified audience/consistency, or bypass. No stale, negative, entitlement, receipt, hold or access-decision cache; use a fill ticket, recheck authority on return, invalidate after source commits and never authorise a Booking mutation from a hit. The host selects the declarations from trusted, public artefact contributions; the literal above illustrates their shape, not a second host-owned cache policy. Shared mode adds the scoped database and migrations, task registration, and settings; administration additionally supplies Audit and protected binding; optional workspace consumes UI, effective theme and temporal formatting. No custom host cache adapter, store or route implementation is permitted. Register returned tasks with the host's sole runner. The Nuxt plugin binds the same composed service; it does not initialise a second service. Route placement and presentation enablement are host choices; no dynamic runtime registry. Do not install a substitute as production.
 
 
 ## Settings
