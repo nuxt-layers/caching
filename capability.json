@@ -64,10 +64,9 @@
     },
     {
       "capability": "UUIDGenerator",
-      "contractVersion": null,
+      "contractVersion": "1",
       "optional": false,
-      "purpose": "Mandatory for durable administrative and custodian mode; approved generate-uuid v4 semantic contract, owner-local adapter until public export is published.",
-      "contractStatus": "unpublished",
+      "purpose": "Mandatory for durable administrative and custodian mode; published target generate-uuid v4 contract.",
       "interfaces": [
         "generate-uuid"
       ]
